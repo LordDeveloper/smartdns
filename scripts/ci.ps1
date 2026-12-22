@@ -39,19 +39,10 @@ try {
             if ($Config.githubRepository -and $Config.githubRepository -cne $Parts[1]) { throw 'Configured distribution repository differs from this repository.' }
             $Config.githubOwner = $Parts[0]; $Config.githubRepository = $Parts[1]
             $Config | ConvertTo-Json | Set-Content -LiteralPath 'config.json' -Encoding UTF8
-            $Scaffold = Join-Path $Desktop '.native-scaffold'
             if (Test-Path -LiteralPath 'windows') { throw 'Native projects are CI-generated. Remove tracked native output through a reviewed source change, not this script.' }
-            New-Item -ItemType Directory -Path $Scaffold | Out-Null
-            foreach ($File in @('package.json', 'app.json', 'index.js', 'react-native.config.js')) {
-                Copy-Item -LiteralPath (Join-Path $Desktop $File) -Destination (Join-Path $Scaffold $File)
-            }
-            Push-Location $Scaffold
-            try {
-                # Use the CLI shipped with the pinned RNW dependency, never an unpinned initializer.
-                Invoke-Checked (Join-Path $Desktop 'node_modules\.bin\react-native.cmd') @('init-windows', '--overwrite', '--template', 'old/uwp-cpp-app')
-            } finally { Pop-Location }
-            if (-not (Test-Path -LiteralPath (Join-Path $Scaffold 'windows\SmartDNS.sln'))) { throw 'Pinned RNW CLI did not generate the expected UWP C++ solution. Verify the 0.76 template name in CI.' }
-            Copy-Item -LiteralPath (Join-Path $Scaffold 'windows') -Destination (Join-Path $Desktop 'windows') -Recurse
+            # Generate in the final location: RNW embeds relative dependency paths.
+            Invoke-Checked (Join-Path $Desktop 'node_modules\.bin\react-native.cmd') @('init-windows', '--overwrite', '--template', 'old/uwp-cpp-app')
+            if (-not (Test-Path -LiteralPath 'windows\SmartDNS.sln')) { throw 'Pinned RNW CLI did not generate the expected UWP C++ solution. Verify the 0.76 template name in CI.' }
             $Manifests = @(Get-ChildItem -LiteralPath 'windows' -Filter 'Package.appxmanifest' -Recurse)
             if ($Manifests.Count -ne 1) { throw 'Expected exactly one application package manifest.' }
             # UWP XAML loads packaged fonts through ms-appx, not Metro or system installation.
