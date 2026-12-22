@@ -65,8 +65,12 @@ try {
                     throw 'The original font license is missing or invalid.'
                 }
                 Copy-Item -LiteralPath $Source -Destination (Join-Path $FontDestination $FontAsset)
-                $Content = $AppProject.CreateElement('Content', $AppProject.DocumentElement.NamespaceURI)
+                # VC++ packaging consumes deployable None items, not .NET Content items.
+                $Content = $AppProject.CreateElement('None', $AppProject.DocumentElement.NamespaceURI)
                 $Content.SetAttribute('Include', "Assets\Fonts\$FontAsset")
+                $Deployment = $AppProject.CreateElement('DeploymentContent', $AppProject.DocumentElement.NamespaceURI)
+                $Deployment.InnerText = 'true'
+                $Content.AppendChild($Deployment) | Out-Null
                 $ContentGroup.AppendChild($Content) | Out-Null
             }
             $AppProject.DocumentElement.AppendChild($ContentGroup) | Out-Null
