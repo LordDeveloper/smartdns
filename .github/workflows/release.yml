@@ -3,6 +3,7 @@ on:
   push:
     # GitHub tag filters are globs, not regex. Exact validation gates all builds below.
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -13,16 +14,42 @@ jobs:
     runs-on: windows-2022
     environment: release
     timeout-minutes: 90
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate exact stable tag and main ancestry
+      - name: Select explicit distribution mode
+        id: mode
         shell: pwsh
         run: |
-          python release.py --check-version --tag $env:GITHUB_REF_NAME
+          $config = Get-Content desktop/config.json -Raw | ConvertFrom-Json
+          switch -CaseSensitive ($config.distributionMode) {
+            'signed' {
+              if ($env:GITHUB_REF_TYPE -ne 'tag') { throw 'Signed publication requires a stable version tag.' }
+              'signed=true' >> $env:GITHUB_OUTPUT
+              'artifact=signed-distribution' >> $env:GITHUB_OUTPUT
+              'path=artifacts/distribution/*' >> $env:GITHUB_OUTPUT
+            }
+            'unsigned-artifact' {
+              if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Manual unsigned builds must target main.' }
+              'signed=false' >> $env:GITHUB_OUTPUT
+              'artifact=unsigned-development-x64' >> $env:GITHUB_OUTPUT
+              'path=artifacts/unsigned/*' >> $env:GITHUB_OUTPUT
+            }
+            default { throw 'Set distributionMode to signed or unsigned-artifact. No automatic fallback is allowed.' }
+          }
+      - name: Validate version and main ancestry
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            python release.py --check-version --tag $env:GITHUB_REF_NAME
+          } else {
+            python release.py --check-version
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git merge-base --is-ancestor HEAD origin/main
           if ($LASTEXITCODE -ne 0) { throw 'Release commit must be reachable from main.' }
@@ -53,19 +80,25 @@ jobs:
       - name: Release tooling tests
         run: python -m unittest discover -s tests -p "test_*.py"
       - name: Compile, package, sign, verify and generate metadata
+        if: steps.mode.outputs.signed == 'true'
         shell: pwsh
         env:
           WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
           WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
         run: ./scripts/ci.ps1 -Stage Package -Configuration Release
+      - name: Compile and package unsigned development artifact
+        if: steps.mode.outputs.signed == 'false'
+        shell: pwsh
+        run: ./scripts/ci.ps1 -Stage Package -Configuration Release -Unsigned
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-distribution
-          path: artifacts/distribution/*
+          name: ${{ steps.mode.outputs.artifact }}
+          path: ${{ steps.mode.outputs.path }}
           if-no-files-found: error
           retention-days: 14
   publish:
     needs: build
+    if: needs.build.outputs.signed == 'true'
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:

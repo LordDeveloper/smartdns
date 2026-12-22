@@ -8,6 +8,8 @@ Prepare and commit `desktop/package-lock.json` with the setup-only Lockfile stag
 
 ## Signing Requirements
 
+Signing requirements below apply only to `distributionMode: "signed"`. The current explicit `unsigned-artifact` development mode does not use signing secrets and never runs the publish job.
+
 Before successful signed packaging, obtain a legitimate code-signing certificate whose chain is trusted by target Windows systems and the CI verification environment. Its subject must exactly match `desktop/config.json` `windowsPublisher`. Local `release.py` prepares and pushes the release commit/tag without requiring a publisher or local certificate. Signing prerequisites are enforced in GitHub Actions: without them packaging/publication fails closed. Pushing a tag does not mean a package was built or published. The stable package identity name is `windowsIdentityName`; changing either publisher or identity creates a different Windows application and breaks normal upgrades/credential continuity. Do not make up a publisher subject and assume trust.
 
 This implementation supports a password-protected signing PFX supplied only to the protected Actions `release` environment. Set:
@@ -69,6 +71,33 @@ Only atomic push is attempted. There is no force push, hard reset, automatic cle
 CI triggers for relevant main pushes, main-targeted PRs and manual dispatch. It installs from the lockfile, typechecks and runs optional lint and unit tests without native generation. Native Release compilation is reserved for the independent tag workflow: validate exact tag/metadata and main ancestry, run checks, generate/build/package x64, sign/verify, checksum and create manifests, then upload an Actions artifact. Only the publish job has repository write permission. It creates/completes a **draft**, verifies all assets, then publishes the complete release. Build/package/sign failures publish nothing publicly; upload failures leave a recoverable draft. Existing assets are never overwritten. Release runs are not cancelled for newer commits/tags.
 
 `windows-2022`, RN/RNW 0.76.0, community CLI 15.0.1, Node 22.14.0 and Windows SDK 10.0.22621.0 are compatibility assumptions pending actual CI. The generation command uses `init-windows --template old/uwp-cpp-app`; if this historical CLI/template or image workload is unavailable, CI must stop and a reviewed compatibility change is required. No generated native project is invented in source.
+
+## Unsigned Development Artifacts
+
+`desktop/config.json` explicitly selects `"distributionMode": "unsigned-artifact"` for the current development phase. Stable-tag runs or a manual Release workflow run on `main` compile/package x64 without a certificate. The unsigned step receives no signing secrets; there is no automatic fallback from a failed signed run. The native host retains a development publisher identity, which is not a trust assertion.
+
+After a successful run, open Actions > Release > the run > Artifacts and download **unsigned-development-x64**. It contains the `SmartDNS-VERSION-x64-UNSIGNED.appx`/`.msix`, emitted dependency archive, checksums and `UNSIGNED-NOTICE.txt`. No GitHub Release, stable update alias or versioned update metadata is generated. In-app update checking and installation are disabled in this mode. SHA-256 detects artifact changes, not publisher authenticity.
+
+Windows normally rejects unsigned APPX/MSIX installation. This artifact is for inspection and controlled development, not a promised installable end-user distribution. Developer Mode alone does not establish publisher trust. No script disables signature checks, sideload policy or other Windows security protections. To distribute an installable trusted package, explicitly change to `"distributionMode": "signed"`, configure the trusted publisher/signing secrets and run a new valid tagged release.
+
+Once the workflow changes are committed on `main`, manual execution is available through GitHub Actions > Release > Run workflow > main, or:
+
+```powershell
+gh workflow run release.yml --repo LordDeveloper/smartdns --ref main
+```
+
+For a single command that validates/stages/commits/pushes source and requests this unsigned development build, use the explicit non-release path:
+
+```powershell
+python release.py --dev --dry-run
+python release.py --dev
+```
+
+`--dev` preserves existing versions and all tags, including an unfinished signed release tag. It does not resume that release or generate a replacement tag/changelog. It requires unsigned-artifact mode, main, consistent versions, a lockfile, safe remote ancestry, reviewed source and no unrelated staging/conflicts. It scans outgoing history and rejects partially staged source. Only main is pushed, then `release.yml` is dispatched against main; no waiting/polling occurs. Local metadata files are not rewritten. Your explicit source edits to consistent metadata, if any, are committed as source, never synthesized as a new version.
+
+`--dev --dry-run` makes no changes, commits, pushes or dispatches. If dispatch fails after a successful push, the source commit remains intact; rerun `--dev` to request the build again, without a duplicate commit or tag. A clean `--dev` invocation explicitly requests another build of main, unlike normal release mode's no-change skip. It never reports an artifact as a published release. A concurrent main update may change which commit a main-based manual run builds; inspect the run's recorded commit SHA.
+
+Normal `python release.py` retains pending-release safety and still requires a clean tree to resume a release. Do not reset your work, move/delete the old tag or force-push to work around that guard. An old workflow run uses its old commit and cannot gain new source/workflow changes by simply rerunning it.
 
 ## Distribution Format
 

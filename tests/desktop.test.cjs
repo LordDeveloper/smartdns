@@ -112,6 +112,19 @@ test('update versions accept only exact stable Latin semantic versions', () => {
   assert.equal(newerVersion('0.1.0', '0.1.0'), false);
 });
 
+test('unsigned development mode disables update checks regardless of configured repository', async () => {
+  const original = {...config};
+  Object.assign(config, {distributionMode: 'unsigned-artifact', githubOwner: 'TEST-OWNER', githubRepository: 'TEST-REPOSITORY', windowsPublisher: 'CN=Test'});
+  try {
+    const service = createUpdateService({available: true,
+      async downloadAndVerify() {throw new Error('must-not-download');},
+      async install() {throw new Error('must-not-install');}});
+    assert.equal(service.configured, false);
+    assert.equal(service.canInstall, false);
+    await assert.rejects(service.check(new AbortController().signal), /updates-unconfigured/);
+  } finally {Object.assign(config, original);}
+});
+
 test('login error scenarios and consumed codes remain explicit mock behavior', async () => {
   const services = createMockServices();
   assert.equal(services.authentication.signIn, undefined);

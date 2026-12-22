@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][ValidateSet('Prepare', 'Compile', 'Package')][string]$Stage,
-    [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug'
+    [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug',
+    [switch]$Unsigned
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -93,15 +94,21 @@ try {
             Invoke-Checked $Build @('windows\SmartDNS.sln', '/restore', '/m', '/nologo', "/p:Configuration=$Configuration", '/p:Platform=x64', '/p:WindowsTargetPlatformVersion=10.0.22621.0', "/p:WindowsTargetPlatformMinVersion=$($Config.minimumWindowsVersion)", '/p:AppxPackageSigningEnabled=false', '/p:GenerateAppxPackageOnBuild=false', "/bl:$Artifacts\native-build.binlog")
         }
         'Package' {
-            if ($Configuration -ne 'Release' -or $env:GITHUB_REF_TYPE -ne 'tag') { throw 'Signed packages are created only for release tags.' }
-            if (-not $Config.windowsPublisher) { throw 'Set windowsPublisher to the exact trusted signing certificate subject in desktop/config.json.' }
-            if (-not $env:WINDOWS_SIGNING_PFX_BASE64 -or -not $env:WINDOWS_SIGNING_PASSWORD) { throw 'Release signing secrets are required. Unsigned public releases are prohibited.' }
+            if ($Configuration -ne 'Release') { throw 'Packaging requires the Release configuration.' }
+            if ($Unsigned) {
+                if ($Config.distributionMode -cne 'unsigned-artifact') { throw 'Unsigned packaging must be explicitly configured as unsigned-artifact.' }
+            } else {
+                if ($Config.distributionMode -cne 'signed' -or $env:GITHUB_REF_TYPE -ne 'tag') { throw 'Signed distribution requires signed mode and a release tag.' }
+                if (-not $Config.windowsPublisher) { throw 'Set windowsPublisher to the exact trusted signing certificate subject in desktop/config.json.' }
+                if (-not $env:WINDOWS_SIGNING_PFX_BASE64 -or -not $env:WINDOWS_SIGNING_PASSWORD) { throw 'Release signing secrets are required. Unsigned public releases are prohibited.' }
+            }
             $Packages = Join-Path $Artifacts 'packages'
             New-Item -ItemType Directory -Path $Packages -Force | Out-Null
             $Build = Get-MSBuild
             Invoke-Checked $Build @('windows\SmartDNS.sln', '/restore', '/m', '/nologo', '/p:Configuration=Release', '/p:Platform=x64', '/p:WindowsTargetPlatformVersion=10.0.22621.0', "/p:WindowsTargetPlatformMinVersion=$($Config.minimumWindowsVersion)", '/p:AppxBundle=Never', '/p:UapAppxPackageBuildMode=SideloadOnly', '/p:GenerateAppxPackageOnBuild=true', '/p:AppxPackageSigningEnabled=false', "/p:AppxPackageDir=$Packages\", "/bl:$Artifacts\package-build.binlog")
             $Candidates = @(Get-ChildItem -LiteralPath $Packages -Recurse -File | Where-Object { $_.Extension -in @('.appx', '.msix') -and $_.FullName -notmatch '[\\/]Dependencies[\\/]' -and $_.Name -notmatch 'Test' })
             if ($Candidates.Count -ne 1) { throw 'Expected exactly one x64 application package, excluding framework dependencies.' }
+            if (-not $Unsigned) {
             $SdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe'
             if (-not (Test-Path -LiteralPath $SdkBin)) { throw 'Windows SDK 10.0.22621.0 signing tools missing on runner.' }
             $Pfx = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString() + '.pfx')
@@ -114,6 +121,7 @@ try {
                 Invoke-Checked $SdkBin @('sign', '/fd', 'SHA256', '/f', $Pfx, '/p', $env:WINDOWS_SIGNING_PASSWORD, '/tr', 'https://timestamp.digicert.com', '/td', 'SHA256', $Candidates[0].FullName)
                 Invoke-Checked $SdkBin @('verify', '/pa', '/v', $Candidates[0].FullName)
             } finally { if (Test-Path -LiteralPath $Pfx) { Remove-Item -LiteralPath $Pfx -Force } }
+            }
             $Archive = [IO.Compression.ZipFile]::OpenRead($Candidates[0].FullName)
             try {
                 foreach ($FontAsset in $FontAssets) {
@@ -131,10 +139,35 @@ try {
                 try { [xml]$PackagedManifest = $Reader.ReadToEnd() } finally { $Reader.Dispose() }
                 $Identity = $PackagedManifest.Package.Identity
                 if ($Identity.Version -cne "$Version.0" -or $Identity.Name -cne $Config.windowsIdentityName -or
-                    $Identity.Publisher -cne $Config.windowsPublisher -or $Identity.ProcessorArchitecture -cne 'x64') {
+                    ((-not $Unsigned) -and $Identity.Publisher -cne $Config.windowsPublisher) -or $Identity.ProcessorArchitecture -cne 'x64') {
                     throw 'Packaged identity, publisher, architecture or version differs from centralized configuration.'
                 }
+                if ($Unsigned -and $null -ne $Archive.GetEntry('AppxSignature.p7x')) { throw 'An unsigned artifact unexpectedly contains a package signature.' }
             } finally { $Archive.Dispose() }
+            if ($Unsigned) {
+                $Output = Join-Path $Artifacts 'unsigned'
+                New-Item -ItemType Directory -Path $Output -Force | Out-Null
+                $Extension = $Candidates[0].Extension.TrimStart('.')
+                Copy-Item -LiteralPath $Candidates[0].FullName -Destination (Join-Path $Output "SmartDNS-$Version-x64-UNSIGNED.$Extension")
+                $Dependencies = @(Get-ChildItem -LiteralPath $Packages -Recurse -Directory -Filter 'Dependencies')
+                if ($Dependencies.Count -gt 0) {
+                    Compress-Archive -Path ($Dependencies | ForEach-Object { $_.FullName }) -DestinationPath (Join-Path $Output "SmartDNS-$Version-x64-dependencies.zip")
+                }
+                $Notice = @(
+                    'UNSIGNED DEVELOPMENT ARTIFACT - NOT A TRUSTED INSTALLER',
+                    "SmartDNS $Version x64. Source commit: $env:GITHUB_SHA",
+                    'No signing certificate is required to produce this artifact.',
+                    'Windows normally rejects installation of unsigned APPX/MSIX packages.',
+                    'This artifact is for package inspection and controlled development only.',
+                    'No Windows trust checks are disabled. No update manifest or public release is generated.',
+                    'SHA-256 checksums detect file changes; they do not authenticate a publisher.'
+                )
+                [IO.File]::WriteAllLines((Join-Path $Output 'UNSIGNED-NOTICE.txt'), $Notice, [Text.UTF8Encoding]::new($false))
+                $Checksums = Get-ChildItem -LiteralPath $Output -File | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+                [IO.File]::WriteAllLines((Join-Path $Output 'SHA256SUMS.txt'), [string[]]$Checksums, [Text.UTF8Encoding]::new($false))
+                Write-Host 'Unsigned development artifact prepared. Public release and update metadata are disabled.'
+                break
+            }
             $Distribution = Join-Path $Artifacts 'distribution'
             New-Item -ItemType Directory -Path $Distribution -Force | Out-Null
             $Extension = $Candidates[0].Extension.TrimStart('.')

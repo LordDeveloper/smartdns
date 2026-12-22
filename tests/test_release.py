@@ -189,6 +189,79 @@ class DecisionTests(unittest.TestCase):
             self.scenario(working=["desktop/src/a.ts"], committed=["desktop/src/b.ts"], local_tag="v0.1.1")
 
 
+class DevelopmentBuildTests(unittest.TestCase):
+    def scenario(self, *, dry_run=False, mode='unsigned-artifact', unrelated=False, dispatch_fails=False):
+        calls = []
+        source = 'desktop/src/screens/PeersScreen.tsx'
+        state = {source: ' M'}
+        if unrelated:
+            state['.kilo/local.json'] = 'A '
+
+        def fake_git(*args, **kwargs):
+            calls.append(('git', *args))
+            if args[:2] == ('rev-parse', '--show-toplevel'):
+                return str(release.ROOT)
+            if args[:2] == ('rev-parse', '--is-shallow-repository'):
+                return 'false'
+            if args[:2] == ('rev-parse', '--git-path'):
+                return str(release.ROOT / '.test-no-active-git-operation' / args[2])
+            if args[0] == 'symbolic-ref':
+                return 'main'
+            if args[0] == 'rev-parse':
+                return 'head'
+            if args[0] == 'remote':
+                return 'https://github.com/example/SmartDNS.git'
+            if args[:3] == ('diff', '--cached', '--name-only'):
+                return source
+            return ''
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            if dispatch_fails:
+                raise release.ReleaseError('Workflow dispatch failed; pushed source remains recoverable.')
+            return SimpleNamespace(returncode=0, stdout='')
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(release, 'git', side_effect=fake_git))
+            stack.enter_context(patch.object(release, 'run', side_effect=fake_run))
+            stack.enter_context(patch.object(release, 'read_json_version', return_value={'distributionMode': mode}))
+            stack.enter_context(patch.object(release, 'check_version'))
+            stack.enter_context(patch.object(release, 'remote_state', return_value=({'refs/heads/main': 'head', 'refs/tags/v0.1.0': 'pending-tag'}, None)))
+            stack.enter_context(patch.object(release, 'workspace_changes', side_effect=[(state, [source]), (state, [source]), ({}, [])]))
+            stack.enter_context(patch.object(release, 'content', return_value=b'source'))
+            stack.enter_context(patch.object(release, 'validate_files'))
+            stack.enter_context(patch.object(release, 'validate_outgoing'))
+            stack.enter_context(patch.object(release.Path, 'write_bytes', side_effect=AssertionError('Must not change version metadata')))
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            if unrelated or mode != 'unsigned-artifact' or dispatch_fails:
+                with self.assertRaises(release.ReleaseError):
+                    release.prepare_development(dry_run)
+            else:
+                release.prepare_development(dry_run)
+        return calls
+
+    def test_pending_release_does_not_block_explicit_development_build(self):
+        calls = self.scenario()
+        self.assertIn(('git', 'add', '--', 'desktop/src/screens/PeersScreen.tsx'), calls)
+        self.assertTrue(any(call[:2] == ('git', 'commit') for call in calls))
+        self.assertIn(('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main'), calls)
+        self.assertIn(('gh', 'workflow', 'run', 'release.yml', '--repo', 'example/SmartDNS', '--ref', 'main'), calls)
+        self.assertFalse(any(call[:2] == ('git', 'tag') for call in calls))
+
+    def test_dry_run_never_commits_pushes_or_dispatches(self):
+        calls = self.scenario(dry_run=True)
+        self.assertFalse(any(call[0] == 'gh' or call[:2] in {('git', 'add'), ('git', 'commit'), ('git', 'push'), ('git', 'tag')} for call in calls))
+
+    def test_unrelated_staging_and_signed_mode_stop_before_mutation(self):
+        for calls in (self.scenario(unrelated=True), self.scenario(mode='signed')):
+            self.assertFalse(any(call[0] == 'gh' or call[:2] in {('git', 'add'), ('git', 'commit'), ('git', 'push')} for call in calls))
+
+    def test_dispatch_failure_does_not_reset_or_retag(self):
+        calls = self.scenario(dispatch_fails=True)
+        self.assertIn(('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main'), calls)
+        self.assertFalse(any(call[:2] in {('git', 'reset'), ('git', 'tag')} for call in calls))
+
+
 class RemoteSafetyTests(unittest.TestCase):
     def test_remote_ahead_or_diverged_stops(self):
         def fake_git(*args):

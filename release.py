@@ -429,6 +429,85 @@ def print_urls(tag):
     print(f'https://github.com/{match[1]}/releases/tag/{tag}')
 
 
+def prepare_development(dry_run=False, message_override=None):
+    """Push reviewed main source and dispatch an unsigned build, without a release."""
+    if Path(git('rev-parse', '--show-toplevel')).resolve() != ROOT:
+        raise ReleaseError('The script must be located at the Git repository root.')
+    if git('rev-parse', '--is-shallow-repository') != 'false':
+        raise ReleaseError('Complete repository history is required.')
+    if git('symbolic-ref', '--quiet', '--short', 'HEAD') != 'main':
+        raise ReleaseError('Unsigned development builds must use main.')
+    for operation in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'):
+        state = Path(git('rev-parse', '--git-path', operation))
+        if (state if state.is_absolute() else ROOT / state).exists():
+            raise ReleaseError('Finish the active Git operation manually first.')
+    head = git('rev-parse', '--verify', 'HEAD')
+    config = read_json_version('desktop/config.json')
+    if config.get('distributionMode') != 'unsigned-artifact':
+        raise ReleaseError('--dev requires explicit unsigned-artifact distribution mode.')
+    check_version()
+    if content(None, 'desktop/package-lock.json') is None:
+        raise ReleaseError('Prepare the dependency lockfile using the manual Lockfile stage first.')
+    refs, latest = remote_state(head)
+    status, _ = workspace_changes(head)
+    selected = sorted(path for path in status if release_path(path))
+    if any(flags[0] not in {' ', '?'} and path not in selected for path, flags in status.items()):
+        raise ReleaseError('Unrelated staged files exist. Unstage them manually first.')
+    snapshot = {path: content(None, path) for path in selected}
+    validate_files(selected)
+    validate_outgoing(head, refs)
+    message = message_override or 'chore(desktop): prepare unsigned development build'
+    if not message.strip() or len(message) > 120 or any(ord(char) < 32 for char in message):
+        raise ReleaseError('The commit message must be one nonempty line of at most 120 characters.')
+    validate_secret_content('commit-message.txt', message.encode('utf-8'))
+    url = git('remote', 'get-url', 'origin')
+    match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?', url)
+    if not match:
+        raise ReleaseError('The origin must be a GitHub URL without embedded credentials.')
+    repository = match[1]
+    if dry_run:
+        print(json.dumps({'Mode': 'unsigned development build', 'Changed files': selected,
+                          'Commit message': message if selected else None,
+                          'Latest published version': latest, 'Version changes': False,
+                          'Tag changes': False, 'Workflow': 'release.yml', 'Ref': 'main'}, indent=2))
+        return
+    if (git('rev-parse', 'HEAD') != head or git('symbolic-ref', '--short', 'HEAD') != 'main'
+            or workspace_changes(head)[0] != status
+            or any(content(None, path) != data for path, data in snapshot.items())
+            or remote_state(head) != (refs, latest)):
+        raise ReleaseError('Repository state changed during inspection; nothing was committed or pushed.')
+    if selected:
+        git('add', '--', *selected)
+        staged = set(filter(None, git('diff', '--cached', '--name-only', '-z').split('\0')))
+        if staged != set(selected):
+            raise ReleaseError('The index differs from the reviewed development commit plan.')
+        for path in staged:
+            data = content('', path)
+            reviewed = snapshot[path]
+            if data != reviewed and (data is None or reviewed is None or data.replace(b'\r\n', b'\n') != reviewed.replace(b'\r\n', b'\n')):
+                raise ReleaseError('Staged contents differ from reviewed files. Inspect line-ending/filter changes manually.')
+            if data is not None:
+                validate_secret_content(path, data)
+                if path in FONT_PATHS:
+                    validate_font_license('')
+        git('commit', '-m', message)
+    intended = git('rev-parse', 'HEAD')
+    if any(release_path(path) for path in workspace_changes(intended)[0]):
+        raise ReleaseError('Source changed during commit. Review changes before retrying --dev.')
+    check_version(ref=intended)
+    if read_json_version('desktop/config.json', intended).get('distributionMode') != 'unsigned-artifact':
+        raise ReleaseError('The committed source no longer selects unsigned-artifact mode.')
+    validate_outgoing(intended, refs)
+    # Push only main. Pending release tags are neither resumed, changed nor pushed.
+    git('push', '--atomic', 'origin', 'HEAD:refs/heads/main')
+    current_refs, _ = remote_state(intended)
+    if current_refs.get('refs/heads/main') != intended:
+        raise ReleaseError('Remote main changed after push. No development build was dispatched.')
+    run('gh', 'workflow', 'run', 'release.yml', '--repo', repository, '--ref', 'main')
+    print('Unsigned development build requested. No version or tag was created/changed. CI success is not confirmed.')
+    print(f'https://github.com/{repository}/actions/workflows/release.yml')
+
+
 def prepare(dry_run=False, bump="patch", explicit=None, message_override=None, resume_only=False):
     if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
         raise ReleaseError("The script must be located at the root of this Git repository.")
@@ -583,12 +662,17 @@ def main():
     versions.add_argument('--version', help='New stable version without the v prefix')
     parser.add_argument('--message', help='Explicit single-line commit message')
     parser.add_argument('--resume', action='store_true', help='Resume an unfinished release without creating a new version')
+    parser.add_argument('--dev', action='store_true', help='Commit/push reviewed main changes and request an unsigned artifact build without changing release tags or versions')
     parser.add_argument("--tag", help="Expected stable tag for version checks")
     args = parser.parse_args()
     try:
         if args.tag and not args.check_version:
             raise ReleaseError("--tag is only allowed with --check-version.")
-        if args.check_version:
+        if args.dev and (args.check_version or args.scan_only or args.resume or args.bump or args.version):
+            raise ReleaseError('--dev cannot be combined with release/version/recovery options.')
+        if args.dev:
+            prepare_development(args.dry_run, args.message)
+        elif args.check_version:
             check_version(args.tag)
         elif args.scan_only:
             scan_repository()

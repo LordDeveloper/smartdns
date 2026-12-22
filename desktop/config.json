@@ -4,6 +4,7 @@
   "githubRepository": "smartdns",
   "updateMetadataUrl": "",
   "releaseChannel": "stable",
+  "distributionMode": "unsigned-artifact",
   "windowsIdentityName": "SmartDNS.Desktop",
   "windowsPublisher": "",
   "minimumWindowsVersion": "10.0.19041.0"

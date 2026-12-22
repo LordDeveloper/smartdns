@@ -2,6 +2,8 @@
 
 ## Configuration And Checking
 
+In explicit `distributionMode: "unsigned-artifact"`, the update endpoint is disabled even if repository fields are populated. Development artifacts never generate manifests and cannot be consumed as in-app updates. Only explicit signed distribution may enable public metadata checks; native verified installation remains gated independently.
+
 `desktop/config.json` centralizes public GitHub owner/repository, optional canonical metadata URL, stable channel, Windows identity/publisher and minimum OS. `desktop/version.json` centralizes the current version. Missing repository configuration produces an explicit unavailable state; no repository or token is invented. Release preparation/CI can derive the distribution repository from the configured Git origin/workflow repository.
 
 `UpdateService` performs actual HTTPS metadata checks using React Native fetch when configured. `UpdateProvider` runs one startup check and exposes manual checks, retry and a session-only automatic-check preference. There are no polling loops or background timers. The compact Settings section shows current/latest version, short notes, release page, progress/cancellation contracts and installation gating. Download and installation never appear successful without a verified adapter result. The preference is not durable until a native non-secret settings adapter exists.
