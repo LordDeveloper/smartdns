@@ -303,8 +303,15 @@ class AdditionalSafetyTests(unittest.TestCase):
                 release.validate_secret_content(path, data)
 
     def test_git_preparation_does_not_require_a_signing_publisher(self):
-        with patch.object(release, 'read_json_version', return_value={'windowsPublisher': '', 'releaseChannel': 'stable'}):
+        with patch.object(release, 'read_json_version', return_value={'windowsPublisher': '', 'releaseChannel': 'stable', 'distributionMode': 'signed'}):
             release.validate_distribution()
+
+    def test_public_release_rejects_unsigned_or_missing_distribution_mode(self):
+        for mode in ('unsigned-artifact', '', None, 'Signed'):
+            with self.subTest(mode=mode), patch.object(release, 'read_json_version', return_value={
+                'releaseChannel': 'stable', 'distributionMode': mode,
+            }), self.assertRaisesRegex(release.ReleaseError, 'Public releases require signed'):
+                release.validate_distribution()
 
     def test_git_preparation_still_requires_stable_channel(self):
         with patch.object(release, 'read_json_version', return_value={'releaseChannel': 'beta'}), self.assertRaises(release.ReleaseError):

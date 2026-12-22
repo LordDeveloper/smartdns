@@ -295,6 +295,8 @@ def validate_distribution():
     config = read_json_version('desktop/config.json')
     if config.get('releaseChannel') != 'stable':
         raise ReleaseError('Configure the stable channel in desktop/config.json before release.')
+    if config.get('distributionMode') != 'signed':
+        raise ReleaseError('Public releases require signed distribution mode. Use --dev for unsigned Actions artifacts without release tags.')
     # Signing prerequisites belong to CI packaging, not local Git preparation.
     # Never fabricate a publisher or relax the workflow's signature checks.
 
