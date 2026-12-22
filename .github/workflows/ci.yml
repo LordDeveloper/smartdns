@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'scripts/**', 'tests/**', 'release.py', '.github/workflows/**']
+  pull_request:
+    branches: [main]
+    paths: ['desktop/**', 'scripts/**', 'tests/**', 'release.py', '.github/workflows/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.14.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Validate centralized versions
+        run: python release.py --check-version
+      - name: Install locked dependencies without native generation
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: TypeScript
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Lint if configured
+        working-directory: desktop
+        run: npm run lint --if-present
+      - name: Unit tests
+        working-directory: desktop
+        run: npm test
+      - name: Release tooling tests
+        run: python -m unittest discover -s tests -p "test_*.py"

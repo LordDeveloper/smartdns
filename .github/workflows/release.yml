@@ -1,0 +1,156 @@
+name: Release
+on:
+  push:
+    # GitHub tag filters are globs, not regex. Exact validation gates all builds below.
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    environment: release
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate exact stable tag and main ancestry
+        shell: pwsh
+        run: |
+          python release.py --check-version --tag $env:GITHUB_REF_NAME
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must be reachable from main.' }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.14.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Prepare pinned native host
+        shell: pwsh
+        run: ./scripts/ci.ps1 -Stage Prepare -Configuration Release
+      - name: Typecheck and unit tests
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint --if-present
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Release tooling tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+      - name: Compile, package, sign, verify and generate metadata
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: ./scripts/ci.ps1 -Stage Package -Configuration Release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-distribution
+          path: artifacts/distribution/*
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: signed-distribution
+          path: distribution
+      - name: Publish complete draft atomically to readers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metadata = Get-Content distribution/update-stable-x64.json -Raw | ConvertFrom-Json
+          if ("v$($metadata.version)" -cne $env:RELEASE_TAG) { throw 'Artifact/tag version mismatch.' }
+          if ($metadata.schemaVersion -ne 1 -or $metadata.architecture -cne 'x64' -or $metadata.channel -cne 'stable') { throw 'Unsupported release metadata.' }
+          if ($metadata.installerFilename -cnotmatch '^SmartDNS-[0-9]+\.[0-9]+\.[0-9]+-x64\.(appx|msix)$') { throw 'Unsafe installer filename.' }
+          if ($metadata.installerFilename -cne "SmartDNS-$($metadata.version)-x64.$($metadata.packagingType)" -or
+              $metadata.installerUrl -cne "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$($metadata.installerFilename)" -or
+              $metadata.releaseNotesUrl -cne "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:RELEASE_TAG") { throw 'Artifact naming or distribution URL mismatch.' }
+          $package = Join-Path distribution $metadata.installerFilename
+          if ((Get-Item -LiteralPath $package).Length -ne $metadata.installerSize -or $metadata.installerSize -le 0) { throw 'Artifact size mismatch.' }
+          if ((Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant() -cne $metadata.sha256) { throw 'Artifact checksum mismatch.' }
+          $config = Get-Content desktop/config.json -Raw | ConvertFrom-Json
+          $signature = Get-AuthenticodeSignature -LiteralPath $package
+          if (-not $config.windowsPublisher -or $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -cne $config.windowsPublisher) { throw 'Untrusted publisher signature.' }
+          $versioned = "update-$($metadata.version)-x64.json"
+          if ((Get-FileHash "distribution/$versioned" -Algorithm SHA256).Hash -cne (Get-FileHash distribution/update-stable-x64.json -Algorithm SHA256).Hash) { throw 'Metadata copies differ.' }
+          $checksums = @{}
+          foreach ($line in Get-Content distribution/SHA256SUMS.txt) {
+            if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9._-]+)$') { throw 'Invalid checksum entry.' }
+            $hash = $Matches[1]; $name = $Matches[2]
+            if ($checksums.ContainsKey($name)) { throw 'Duplicate checksum entry.' }
+            $checksums[$name] = $hash
+          }
+          $files = @(Get-ChildItem distribution -File | Where-Object Name -ne 'SHA256SUMS.txt')
+          if ($checksums.Count -ne $files.Count) { throw 'Incomplete checksum manifest.' }
+          foreach ($file in $files) {
+            if (-not $checksums.ContainsKey($file.Name) -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checksums[$file.Name]) { throw 'Distribution checksum mismatch.' }
+          }
+          foreach ($required in @($metadata.installerFilename, $versioned, 'update-stable-x64.json')) {
+            if (-not $checksums.ContainsKey($required)) { throw 'Required release asset missing.' }
+          }
+          $draft = gh release view $env:RELEASE_TAG --json isDraft --jq '.isDraft' 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($draft -ne 'true') { throw 'A public release already exists. Refusing to replace published assets.' }
+            # Preserve existing draft assets too; resume only identical uploads.
+            $existing = gh release view $env:RELEASE_TAG --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect existing draft assets.' }
+            $assetNames = @($existing)
+            $localNames = @((Get-ChildItem distribution -File).Name)
+            if (@($assetNames | Where-Object { $_ -notin $localNames }).Count -gt 0) { throw 'Draft has unexpected assets; manual recovery required.' }
+            foreach ($name in $assetNames) {
+              $temporary = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+              New-Item -ItemType Directory -Path $temporary | Out-Null
+              gh release download $env:RELEASE_TAG --pattern $name --dir $temporary
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot verify existing draft asset.' }
+              if ((Get-FileHash (Join-Path $temporary $name) -Algorithm SHA256).Hash -cne (Get-FileHash (Join-Path distribution $name) -Algorithm SHA256).Hash) { throw 'Draft asset differs; refusing replacement.' }
+            }
+            foreach ($name in $localNames) {
+              if ($name -notin $assetNames) {
+                gh release upload $env:RELEASE_TAG (Join-Path distribution $name)
+                if ($LASTEXITCODE -ne 0) { throw 'Draft upload failed; nothing was published.' }
+              }
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Draft upload failed; nothing was published.' }
+          } else {
+            $assetPaths = @((Get-ChildItem -LiteralPath distribution -File).FullName)
+            gh release create $env:RELEASE_TAG @assetPaths --draft --verify-tag --title "SmartDNS $($metadata.version)" --notes-file CHANGELOG.md
+            if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed; nothing was published.' }
+          }
+          $uploaded = gh release view $env:RELEASE_TAG --json assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot validate completed draft.' }
+          $localFiles = @(Get-ChildItem distribution -File)
+          if (@($uploaded.assets).Count -ne $localFiles.Count) { throw 'Draft asset count mismatch.' }
+          foreach ($file in $localFiles) {
+            $asset = @($uploaded.assets | Where-Object name -CEQ $file.Name)
+            if ($asset.Count -ne 1 -or $asset[0].size -ne $file.Length) { throw 'Draft asset is missing or incomplete.' }
+          }
+          # Delayed older releases must not replace a newer stable release as latest.
+          $latest = gh release view --json tagName --jq '.tagName' 2>$null
+          $makeLatest = 'true'
+          if ($LASTEXITCODE -eq 0 -and $latest -match '^v(\d+)\.(\d+)\.(\d+)$') {
+            if ([version]$latest.Substring(1) -gt [version]$metadata.version) { $makeLatest = 'false' }
+          }
+          gh release edit $env:RELEASE_TAG --draft=false --latest=$makeLatest
+          if ($LASTEXITCODE -ne 0) { throw 'Publication failed. A recoverable draft may remain.' }

@@ -1,0 +1,10 @@
+{
+  "telegramBotUrl": "",
+  "githubOwner": "LordDeveloper",
+  "githubRepository": "smartdns",
+  "updateMetadataUrl": "",
+  "releaseChannel": "stable",
+  "windowsIdentityName": "SmartDNS.Desktop",
+  "windowsPublisher": "",
+  "minimumWindowsVersion": "10.0.19041.0"
+}

@@ -1,0 +1,26 @@
+{
+  "name": "smartdns",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test ../tests/desktop.test.cjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-native": "0.76.0",
+    "react-native-windows": "0.76.0"
+  },
+  "devDependencies": {
+    "@babel/core": "7.25.2",
+    "@babel/runtime": "7.25.0",
+    "@react-native/babel-preset": "0.76.0",
+    "@react-native/metro-config": "0.76.0",
+    "@react-native/typescript-config": "0.76.0",
+    "@react-native-community/cli": "15.0.1",
+    "@react-native-community/cli-platform-android": "15.0.1",
+    "@react-native-community/cli-platform-ios": "15.0.1",
+    "@types/react": "18.3.3",
+    "typescript": "5.5.4"
+  }
+}
