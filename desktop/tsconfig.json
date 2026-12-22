@@ -1,5 +1,5 @@
 {
   "extends": "@react-native/typescript-config/tsconfig.json",
-  "compilerOptions": {"strict": true, "noUncheckedIndexedAccess": true, "resolveJsonModule": true},
+  "compilerOptions": {"strict": true, "noUncheckedIndexedAccess": true, "resolveJsonModule": true, "types": ["react", "react-native"]},
   "include": ["App.tsx", "src/**/*.ts", "src/**/*.tsx"]
 }
