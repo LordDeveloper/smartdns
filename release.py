@@ -313,9 +313,44 @@ def validate_files(paths):
         data = content(None, path)
         if data is not None:
             validate_secret_content(path, data)
+            if path in FONT_PATHS:
+                validate_font_license()
     if paths:
         git("diff", "--check", "--", *paths)
         git("diff", "--cached", "--check", "--", *paths)
+
+
+FONT_PATHS = {f'desktop/assets/fonts/Vazirmatn-{weight}.ttf'
+              for weight in ('Regular', 'Medium', 'SemiBold', 'Bold')}
+FONT_LICENSE = 'desktop/assets/fonts/OFL.txt'
+
+
+def validate_font_license(ref=None):
+    license_data = content(ref, FONT_LICENSE)
+    if (license_data is None or b'Vazirmatn Project Authors' not in license_data
+            or b'SIL OPEN FONT LICENSE Version 1.1' not in license_data):
+        raise ReleaseError('Bundled Vazirmatn fonts require their original desktop/assets/fonts/OFL.txt license.')
+
+
+def validate_truetype(path, data):
+    # Structural validation is not a claim of upstream authenticity or font safety.
+    if len(data) < 12 or data[:4] != b'\x00\x01\x00\x00':
+        raise ReleaseError(f'Expected a static TrueType font: {path}')
+    count = int.from_bytes(data[4:6], 'big')
+    directory_end = 12 + count * 16
+    if not 1 <= count <= 256 or directory_end > len(data):
+        raise ReleaseError(f'Invalid TrueType table directory: {path}')
+    tables = set()
+    for index in range(count):
+        entry = data[12 + index * 16:28 + index * 16]
+        tag = entry[:4]
+        offset = int.from_bytes(entry[8:12], 'big')
+        length = int.from_bytes(entry[12:16], 'big')
+        if tag in tables or offset < directory_end or offset > len(data) or length > len(data) - offset:
+            raise ReleaseError(f'Invalid TrueType table bounds: {path}')
+        tables.add(tag)
+    if not {b'head', b'maxp', b'cmap', b'name', b'glyf', b'loca'}.issubset(tables) or b'fvar' in tables:
+        raise ReleaseError(f'Expected a static TrueType outline font with required tables: {path}')
 
 
 def validate_secret_content(path, data):
@@ -329,6 +364,9 @@ def validate_secret_content(path, data):
     patterns = SECRET_PATTERNS if path.endswith('package-lock.json') else (*SECRET_PATTERNS, KEY_MATERIAL)
     if any(pattern.search(data) for pattern in patterns):
         raise ReleaseError(f"Potential credentials or key material found in {path}; contents were not displayed.")
+    if path in FONT_PATHS:
+        validate_truetype(path, data)
+        return
     images = {'.png': b'\x89PNG\r\n\x1a\n', '.jpg': b'\xff\xd8', '.jpeg': b'\xff\xd8', '.ico': b'\x00\x00\x01\x00'}
     signature = images.get(PurePosixPath(name).suffix)
     if signature and data.startswith(signature):
@@ -359,6 +397,8 @@ def validate_outgoing(head, refs):
             if (path, blob) not in inspected:
                 data = run('git', 'cat-file', 'blob', blob, binary=True).stdout
                 validate_secret_content(path, data)
+                if path in FONT_PATHS:
+                    validate_font_license(commit)
                 inspected.add((path, blob))
 
 
@@ -369,10 +409,14 @@ def scan_repository():
         data = content(None, path)
         if data is not None:
             validate_secret_content(path, data)
+            if path in FONT_PATHS:
+                validate_font_license()
         if path in staged:
             data = content('', path)
             if data is not None:
                 validate_secret_content(path, data)
+                if path in FONT_PATHS:
+                    validate_font_license('')
     print('Working-tree and staged contents inspected. This scan does not replace a manual security review.')
 
 
@@ -509,6 +553,8 @@ def prepare(dry_run=False, bump="patch", explicit=None, message_override=None, r
             data = content('', path)
             if data is not None:
                 validate_secret_content(path, data)
+                if path in FONT_PATHS:
+                    validate_font_license('')
         if run("git", "diff", "--cached", "--quiet", ok=(0, 1)).returncode:
             git("commit", "-m", message, "-m", f"SmartDNS-Release: {tag}\n\n{summary}")
     check_version(tag)

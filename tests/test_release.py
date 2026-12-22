@@ -208,6 +208,27 @@ class RemoteSafetyTests(unittest.TestCase):
 
 
 class AdditionalSafetyTests(unittest.TestCase):
+    def test_bundled_static_fonts_are_explicitly_allowed(self):
+        release.validate_font_license()
+        for path in sorted(release.FONT_PATHS):
+            with self.subTest(path=path):
+                data = (release.ROOT / path).read_bytes()
+                release.validate_secret_content(path, data)
+                with self.assertRaises(release.ReleaseError):
+                    release.validate_secret_content('desktop/assets/fonts/Unexpected.ttf', data)
+                with self.assertRaises(release.ReleaseError):
+                    release.validate_secret_content(path, data[:12])
+
+    def test_font_license_is_required(self):
+        with patch.object(release, 'content', return_value=None), self.assertRaises(release.ReleaseError):
+            release.validate_font_license()
+
+    def test_font_filename_does_not_bypass_binary_or_secret_checks(self):
+        path = 'desktop/assets/fonts/Vazirmatn-Bold.ttf'
+        for data in (b'MZ' + bytes(50), ('ghp_' + 'A' * 40).encode()):
+            with self.assertRaises(release.ReleaseError):
+                release.validate_secret_content(path, data)
+
     def test_git_preparation_does_not_require_a_signing_publisher(self):
         with patch.object(release, 'read_json_version', return_value={'windowsPublisher': '', 'releaseChannel': 'stable'}):
             release.validate_distribution()

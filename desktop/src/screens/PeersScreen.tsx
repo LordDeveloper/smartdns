@@ -29,8 +29,8 @@ export function PeersScreen() {
       style={[layout.input, {color: t.text, borderColor: t.border, backgroundColor: t.surface}]}/>
     <View style={layout.row}>
       <Choice label={s.countries} value={country} options={[{value: 'all', label: s.allCountries}, ...countries.map(value => ({value, label: value}))]} onChange={setCountry}/>
-      <Choice label={s.filter} value={status} options={[{value: 'all', label: s.all}, {value: 'active', label: s.active}, {value: 'inactive', label: s.inactiveFilter}]} onChange={setStatus}/>
-      <Choice label={s.sort} value={sort} options={[{value: 'name', label: s.name}, {value: 'latency', label: s.latency}]} onChange={setSort}/>
+      <Choice<'all' | 'active' | 'inactive'> label={s.filter} value={status} options={[{value: 'all', label: s.all}, {value: 'active', label: s.active}, {value: 'inactive', label: s.inactiveFilter}]} onChange={setStatus}/>
+      <Choice<'name' | 'latency'> label={s.sort} value={sort} options={[{value: 'name', label: s.name}, {value: 'latency', label: s.latency}]} onChange={setSort}/>
     </View>
     <FlatList style={layout.fill} data={peers} keyExtractor={peerIdentity} initialNumToRender={10} maxToRenderPerBatch={12} windowSize={5}
       keyboardShouldPersistTaps="handled" renderItem={({item}) => <PeerRow detailed peer={item} onToggle={() => void toggle(item)} disabled={saving || pending.includes(peerIdentity(item))}/>}
