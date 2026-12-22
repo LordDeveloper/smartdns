@@ -293,8 +293,10 @@ def diff_summary(paths, status, head):
 
 def validate_distribution():
     config = read_json_version('desktop/config.json')
-    if not config.get('windowsPublisher') or config.get('releaseChannel') != 'stable':
-        raise ReleaseError('Configure a trusted windowsPublisher and the stable channel in desktop/config.json before release.')
+    if config.get('releaseChannel') != 'stable':
+        raise ReleaseError('Configure the stable channel in desktop/config.json before release.')
+    # Signing prerequisites belong to CI packaging, not local Git preparation.
+    # Never fabricate a publisher or relax the workflow's signature checks.
 
 
 def validate_files(paths):

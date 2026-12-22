@@ -208,6 +208,14 @@ class RemoteSafetyTests(unittest.TestCase):
 
 
 class AdditionalSafetyTests(unittest.TestCase):
+    def test_git_preparation_does_not_require_a_signing_publisher(self):
+        with patch.object(release, 'read_json_version', return_value={'windowsPublisher': '', 'releaseChannel': 'stable'}):
+            release.validate_distribution()
+
+    def test_git_preparation_still_requires_stable_channel(self):
+        with patch.object(release, 'read_json_version', return_value={'releaseChannel': 'beta'}), self.assertRaises(release.ReleaseError):
+            release.validate_distribution()
+
     def test_explicit_and_major_minor_versions(self):
         self.assertEqual(release.next_tag(None), 'v0.1.0')
         self.assertEqual(release.next_tag('v1.2.9'), 'v1.2.10')

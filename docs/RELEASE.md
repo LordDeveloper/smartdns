@@ -8,7 +8,7 @@ Prepare and commit `desktop/package-lock.json` with the setup-only Lockfile stag
 
 ## Signing Requirements
 
-Before tagging, obtain a legitimate code-signing certificate whose chain is trusted by target Windows systems and the CI verification environment. Its subject must exactly match `desktop/config.json` `windowsPublisher`. The stable package identity name is `windowsIdentityName`; changing either publisher or identity creates a different Windows application and breaks normal upgrades/credential continuity. Do not make up a publisher subject and assume trust.
+Before successful signed packaging, obtain a legitimate code-signing certificate whose chain is trusted by target Windows systems and the CI verification environment. Its subject must exactly match `desktop/config.json` `windowsPublisher`. Local `release.py` prepares and pushes the release commit/tag without requiring a publisher or local certificate. Signing prerequisites are enforced in GitHub Actions: without them packaging/publication fails closed. Pushing a tag does not mean a package was built or published. The stable package identity name is `windowsIdentityName`; changing either publisher or identity creates a different Windows application and breaks normal upgrades/credential continuity. Do not make up a publisher subject and assume trust.
 
 This implementation supports a password-protected signing PFX supplied only to the protected Actions `release` environment. Set:
 
