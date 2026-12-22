@@ -26,6 +26,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git merge-base --is-ancestor HEAD origin/main
           if ($LASTEXITCODE -ne 0) { throw 'Release commit must be reachable from main.' }
+      - name: Require committed dependency lockfile
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath desktop/package-lock.json -PathType Leaf)) {
+            throw 'Missing desktop/package-lock.json in the tagged commit. Prepare and commit the reviewed lockfile before tagging. Never move or overwrite an existing release tag.'
+          }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.14.0

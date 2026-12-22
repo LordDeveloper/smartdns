@@ -20,6 +20,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Require committed dependency lockfile
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath desktop/package-lock.json -PathType Leaf)) {
+            throw 'Missing desktop/package-lock.json. Run scripts/setup.ps1 -Stage Lockfile manually, review the generated lockfile, commit it and push. CI requires a committed lockfile for npm ci and caching.'
+          }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.14.0
